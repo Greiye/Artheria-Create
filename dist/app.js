@@ -3366,12 +3366,154 @@
     return out;
   }
 
+  // adapters/three/deltaAtlas.js
+  var TILES = [
+    "stone_block",
+    "cracked_stone",
+    "cave_rock",
+    "cobble_floor",
+    "wood_planks",
+    "wood_dark",
+    "bark",
+    "dirt",
+    "moss_ground",
+    "grass",
+    "plaster",
+    "roof_tile",
+    "brick",
+    "metal_grate",
+    "rust_metal",
+    "iron_plate",
+    "gold",
+    "rune_stone",
+    "emissive_cyan",
+    "emissive_amber",
+    "emissive_red",
+    "cloth_red",
+    "canvas",
+    "sand",
+    "snow",
+    "water_teal",
+    "lava",
+    "bone",
+    "leather",
+    "thatch",
+    "stone_dark",
+    "marble"
+  ];
+  var TILE_LUM = [
+    0.401,
+    0.352,
+    0.259,
+    0.321,
+    0.337,
+    0.229,
+    0.249,
+    0.288,
+    0.338,
+    0.428,
+    0.614,
+    0.352,
+    0.332,
+    0.319,
+    0.318,
+    0.414,
+    0.53,
+    0.323,
+    0.27,
+    0.264,
+    0.174,
+    0.244,
+    0.58,
+    0.673,
+    0.863,
+    0.369,
+    0.301,
+    0.744,
+    0.295,
+    0.483,
+    0.239,
+    0.779
+  ];
+  var LOOK_TILE = {
+    planks: "wood_planks",
+    blocks: "stone_block",
+    brick: "brick",
+    plain: "plaster",
+    straw: "thatch",
+    marble: "marble",
+    metal: "iron_plate"
+  };
+  var tileIndex = (name) => Math.max(0, TILES.indexOf(name));
+  function tileForColor(css) {
+    const n = parseInt(String(css).replace("#", ""), 16);
+    if (Number.isNaN(n)) return "stone_block";
+    const r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (sat > 0.35 && (lum > 0.62 || r > 0.93 && g < 0.5)) return g > r ? "emissive_cyan" : "emissive_amber";
+    if (g > r * 1.25 && g > b * 1.25) return lum > 0.3 ? "grass" : "moss_ground";
+    if (b > r * 1.3 && b > g * 1.15) return "water_teal";
+    if (r > b * 1.6 && g > r * 0.72 && lum > 0.45) return "gold";
+    if (r > g * 2.2 && r > b * 1.7) return "cloth_red";
+    if (r > b * 1.45 && r >= g) return lum < 0.22 ? "wood_dark" : "wood_planks";
+    if (lum < 0.14) return "cave_rock";
+    if (lum < 0.24) return "stone_dark";
+    if (lum > 0.72) return "marble";
+    return "stone_block";
+  }
+  function patchAtlasMaterial(mat, tileName, shared2) {
+    const i = tileIndex(tileName);
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTile = { value: { x: i % 8, y: Math.floor(i / 8) } };
+      shader.uniforms.uTileLum = { value: TILE_LUM[i] };
+      shader.uniforms.uAtlasOn = shared2.on;
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAtlasWp;\nvarying vec3 vAtlasWn;").replace("#include <begin_vertex>", `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vAtlasWp = (modelMatrix * instanceMatrix * vec4(position, 1.0)).xyz;
+          vAtlasWn = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        #else
+          vAtlasWp = (modelMatrix * vec4(position, 1.0)).xyz;
+          vAtlasWn = normalize(mat3(modelMatrix) * normal);
+        #endif`);
+      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
+        varying vec3 vAtlasWp; varying vec3 vAtlasWn;
+        uniform vec2 uTile; uniform float uTileLum; uniform float uAtlasOn;`).replace("#include <map_fragment>", `
+        #ifdef USE_MAP
+          vec4 sampledDiffuseColor;
+          if (uAtlasOn > 0.5) {
+            vec3 an = abs(normalize(vAtlasWn));
+            vec2 p = (an.y > an.x && an.y > an.z) ? vAtlasWp.xz : (an.x > an.z ? vAtlasWp.zy : vAtlasWp.xy);
+            vec2 cell = fract(p * 0.5); // one 64px tile per 2 m = 32 texels/m
+            // atlas rows are top-down in the PNG; flipY=false set on the texture
+            sampledDiffuseColor = texture2D(map, (uTile + cell) / 8.0);
+            sampledDiffuseColor.rgb /= max(uTileLum, 0.05); // keep paint colour average
+          } else {
+            #ifdef USE_UV
+            sampledDiffuseColor = texture2D(map, vUv); // three r12x
+          #else
+            sampledDiffuseColor = texture2D(map, vMapUv);
+          #endif
+          }
+          diffuseColor *= sampledDiffuseColor;
+          float dth = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+          diffuseColor.rgb = floor(diffuseColor.rgb * 24.0 + dth) / 24.0; // dithered colour steps
+        #endif`);
+    };
+    mat.customProgramCacheKey = () => "delta-atlas";
+    return mat;
+  }
+
   // adapters/three/ThreeBuildAdapter.js
   var ThreeBuildAdapter = class {
     // propMode: 'glb' (real low-poly models) | 'primitive' (retextured-primitive proxies:
     // one box per prop, the any-device fallback). Either way a prop is one decor def; the
     // mode only changes what makeDecor builds, so it can be A/B benchmarked and removed.
-    constructor({ THREE, scene, world, propMode = "glb", propBase = "", lodDist = 25 }) {
+    constructor({ THREE, scene, world, propMode = "glb", propBase = "", lodDist = 25, textures = true, atlasUrl = "assets/textures/delta_atlas.png" }) {
+      this.textures = textures;
+      this.atlasUrl = atlasUrl;
+      this._atlasShared = { on: { value: 0 } };
+      this._atlasMats = {};
       this.T = THREE;
       this.scene = scene;
       this.world = world;
@@ -3490,7 +3632,7 @@
     _pieceMat(m) {
       var _a;
       const def = this.world.mats[m];
-      return this[_a = "pm_" + m] || (this[_a] = new this.T.MeshStandardMaterial({ color: def.color, map: this._texture(def.look), roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 }));
+      return this[_a = "pm_" + m] || (this[_a] = this.textures ? this._atlasMat(LOOK_TILE[def.look] || "stone_block", def.color, { roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 }) : new this.T.MeshStandardMaterial({ color: def.color, map: this._texture(def.look), roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 }));
     }
     _colorMat(css) {
       var _a;
@@ -3727,6 +3869,48 @@
       }
     }
     // ---------- textures ----------
+    _atlasTex() {
+      if (this._atlas) return this._atlas;
+      const T2 = this.T;
+      const tex = new T2.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      tex.magFilter = T2.NearestFilter;
+      tex.minFilter = T2.NearestMipmapLinearFilter;
+      tex.generateMipmaps = true;
+      tex.flipY = false;
+      if (T2.SRGBColorSpace) tex.colorSpace = T2.SRGBColorSpace;
+      else if (T2.sRGBEncoding) tex.encoding = T2.sRGBEncoding;
+      tex.needsUpdate = true;
+      this._atlas = tex;
+      if (typeof document !== "undefined" && T2.TextureLoader) {
+        new T2.TextureLoader().load(
+          this.propBase + this.atlasUrl,
+          (loaded) => {
+            tex.image = loaded.image;
+            tex.needsUpdate = true;
+            this._atlasShared.on.value = 1;
+          },
+          void 0,
+          () => {
+            this._atlasFailed = true;
+          }
+        );
+      }
+      return tex;
+    }
+    /** Shared atlas material for a tile + tint; cached, so draw calls do not grow. */
+    _atlasMat(tile, color, opts = {}) {
+      var _a;
+      const key = tile + "|" + color + "|" + (opts.roughness ?? 0.9) + "|" + (opts.metalness ?? 0) + "|" + (opts.emissive || "") + "|" + (opts.flatShading ? 1 : 0) + "|" + (opts.side ?? "");
+      return (_a = this._atlasMats)[key] || (_a[key] = patchAtlasMaterial(new this.T.MeshStandardMaterial({
+        color,
+        map: this._atlasTex(),
+        roughness: opts.roughness ?? 0.9,
+        metalness: opts.metalness ?? 0,
+        ...opts.emissive ? { emissive: new this.T.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 1.4 } : {},
+        ...opts.flatShading ? { flatShading: true } : {},
+        ...opts.side != null ? { side: opts.side } : {}
+      }), tile, this._atlasShared));
+    }
     _texture(look) {
       if (this.tex[look]) return this.tex[look];
       const s = 64, c = document.createElement("canvas");
@@ -3817,7 +4001,7 @@
       if (im && im.instanceMatrix.count >= need) return im;
       const cap = Math.max(256, 2 ** Math.ceil(Math.log2(need + 1)));
       const [kind, id] = key.split(":"), def = this.world.mats[id];
-      const mat = im ? im.material : new this.T.MeshStandardMaterial({ map: this._texture(def.look), roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 });
+      const mat = im ? im.material : this.textures ? this._atlasMat(LOOK_TILE[def.look] || "stone_block", "#ffffff", { roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 }) : new this.T.MeshStandardMaterial({ map: this._texture(def.look), roughness: def.look === "metal" ? 0.5 : 0.9, metalness: def.look === "metal" ? 0.4 : 0 });
       if (im) {
         this.root.remove(im);
         im.dispose();
@@ -3890,22 +4074,22 @@
       this.root.add(this._roofGroup);
       for (const r of this.world.roofs || []) {
         const g = roofGeometry(r);
-        const part = (positions, color) => {
+        const part = (positions, color, tile) => {
           if (!positions.length) return;
           const geo = new this.T.BufferGeometry();
           geo.setAttribute("position", new this.T.Float32BufferAttribute(positions, 3));
           geo.computeVertexNormals();
-          const m = new this.T.Mesh(geo, new this.T.MeshStandardMaterial({ color, roughness: 0.9, flatShading: true, side: this.T.DoubleSide }));
+          const m = new this.T.Mesh(geo, this.textures ? this._atlasMat(tile, color, { flatShading: true, side: this.T.DoubleSide }) : new this.T.MeshStandardMaterial({ color, roughness: 0.9, flatShading: true, side: this.T.DoubleSide }));
           m.castShadow = m.receiveShadow = true;
           this._roofGroup.add(m);
         };
         if (!floorVisible(r.y + 0.01, this.floorLevel)) continue;
         if (this.cut.mode === "down") continue;
         const base = new this.T.Color(r.color || "#b39a5e");
-        part(g.slopes, "#" + base.getHexString());
-        part(g.stripes, "#" + base.clone().multiplyScalar(0.78).getHexString());
-        part(g.ends, r.wallColor || "#e4dccb");
-        part(g.ridge, r.ridgeColor || "#6f4a2c");
+        part(g.slopes, "#" + base.getHexString(), "roof_tile");
+        part(g.stripes, "#" + base.clone().multiplyScalar(0.78).getHexString(), "roof_tile");
+        part(g.ends, r.wallColor || "#e4dccb", "plaster");
+        part(g.ridge, r.ridgeColor || "#6f4a2c", "wood_dark");
       }
     }
     rebuild() {
@@ -4187,7 +4371,10 @@
       const cache2 = this._mc || (this._mc = {});
       const M = (color, glow) => {
         var _a;
-        return override || (def.elec && glow ? Object.assign(new T2.MeshStandardMaterial({ color, roughness: 0.6, emissive: new T2.Color(glow), emissiveIntensity: 0 }), { userData: { elecGlow: true } }) : cache2[_a = color + (glow || "")] || (cache2[_a] = Object.assign(new T2.MeshStandardMaterial({ color, roughness: 0.85, ...glow ? { emissive: new T2.Color(glow), emissiveIntensity: 1.4 * this.glowMul } : {} }), { userData: { glow: !!glow } })));
+        return override || (def.elec && glow ? Object.assign(new T2.MeshStandardMaterial({ color, roughness: 0.6, emissive: new T2.Color(glow), emissiveIntensity: 0 }), { userData: { elecGlow: true } }) : cache2[_a = color + (glow || "")] || (cache2[_a] = Object.assign(
+          this.textures ? this._atlasMat(tileForColor(color), color, { roughness: 0.85, ...glow ? { emissive: glow, emissiveIntensity: 1.4 * this.glowMul } : {} }) : new T2.MeshStandardMaterial({ color, roughness: 0.85, ...glow ? { emissive: new T2.Color(glow), emissiveIntensity: 1.4 * this.glowMul } : {} }),
+          { userData: { glow: !!glow } }
+        )));
       };
       const box = (w, h, d, x, y, z, col, glow, parent = g) => {
         const m = new T2.Mesh(new T2.BoxGeometry(w, h, d), M(col, glow));
@@ -7616,7 +7803,8 @@
     const PROPS = new URLSearchParams(location.search).get("props") || "glb";
     const world = new BuildWorld({ decor: withTavernProps(withMonsterProps(withFloor2Props(withRuinProps(withCaveProps(withDungeonProps(DECOR, PROPS !== "0"), PROPS !== "0"), PROPS !== "0"), PROPS !== "0"), PROPS !== "0"), PROPS !== "0") });
     const LOD = new URLSearchParams(location.search).get("lod");
-    const view = new ThreeBuildAdapter({ THREE, scene, world, propMode: PROPS === "primitive" ? "primitive" : "glb", lodDist: LOD === "0" ? 0 : Number(LOD) || 25 });
+    const TEXTURES = new URLSearchParams(location.search).get("textures");
+    const view = new ThreeBuildAdapter({ THREE, scene, world, propMode: PROPS === "primitive" ? "primitive" : "glb", lodDist: LOD === "0" ? 0 : Number(LOD) || 25, textures: TEXTURES !== "0" });
     const grid2 = new PowerGrid(world);
     const elec = new ThreeElectric({ THREE, scene, world, grid: grid2, view });
     const pawn = new PawnBuilder(world, { start: { x: 3.2, y: 0, z: 6.5 } });
