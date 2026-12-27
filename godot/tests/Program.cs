@@ -124,5 +124,77 @@ foreach (var file in new[] { "parkour-yard.building.json", "tavern.building.json
     Check(data.World.Cells.Count == 1, "parse: bare build-world save");
 }
 
+
+// ---- slice 2: builder ops ----
+{
+    var w = new BuildWorld();
+    var run = BuilderOps.WallRunKeys(0, 0, 6, 0, 0, 6, thin: true);
+    Check(run.Count == 36 && run.All(k => k.IsWall), "builder: thin wall run 3m x 3m = 36 edge walls");
+    w.Place(run, "plaster");
+    Check(w.Walls.Count == 36, "builder: wall run placed, nothing collapsed");
+    var room = BuilderOps.RoomKeys(10, 10, 18, 16, 1, 6, thin: true);
+    w.Place(room, "wood");
+    Check(w.Cells.Count == 48, $"builder: room floor layer 8x6 cells (got {w.Cells.Count})");
+    var stamp = BuilderOps.StampKeys(BuilderCatalog.Stamps["stairsStamp"], 30, 0, 30, 1);
+    Check(stamp.Count == 40, $"builder: rotated stairs stamp cells (got {stamp.Count})");
+    Check(BuilderOps.Cost(w) > 0, $"builder: cost readout positive ({BuilderOps.Cost(w)})");
+    Check(!BuilderOps.PlacementValid(w, new[] { NodeKey.Cell(10, 0, 10) }),
+        "builder: ghost invalid on occupied cell");
+    Check(BuilderOps.PlacementValid(w, new[] { NodeKey.Cell(40, 0, 40) }),
+        "builder: ghost valid on ground");
+    Check(!BuilderOps.PlacementValid(w, new[] { NodeKey.Cell(40, 9, 40) }),
+        "builder: ghost invalid floating");
+
+    int decorId = w.PlaceDecor(BuilderOps.DecorJson("table", new Vec3(7, 0.5, 6.5), 0));
+    Check(w.Decor.Count == 1 && decorId > 0, "builder: decor placed with id");
+    Check(w.Undo() && w.Decor.Count == 0, "builder: decor undo");
+    Check(w.Redo() && w.Decor.Count == 1, "builder: decor redo");
+    Check(w.RemoveDecor(decorId) && w.Decor.Count == 0, "builder: decor removed");
+
+    w.Paint(new[] { NodeKey.Wall(0, 0, 0, 0) }, "#ff0000");
+    Check(w.Walls[BuildWorld.EK(0, 0, 0, 0)].Paint0?.GetValue<string>() == "#ff0000",
+        "builder: paint applied");
+    w.Undo();
+    Check(w.Walls[BuildWorld.EK(0, 0, 0, 0)].Paint0 is null, "builder: paint undo");
+}
+
+// ---- slice 2: chunked mesh builder + perf budget ----
+foreach (var file in new[] { "parkour-yard.building.json", "tavern.building.json" })
+{
+    var data = BuildingExport.Parse(File.ReadAllText(Path.Combine(fixtureDir, file)));
+    // warm + timed build
+    _ = MeshBuilder.BuildAll(data.World);
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var chunks = MeshBuilder.BuildAll(data.World);
+    sw.Stop();
+    long tris = chunks.Values.Sum(m => (long)m.Triangles);
+    Console.WriteLine($"PERF {file}: chunks={chunks.Count} tris={tris} buildMs={sw.Elapsed.TotalMilliseconds:F1}");
+    Check(chunks.Count <= 8, $"mesh: {file} chunk draw calls <= 8 (got {chunks.Count})");
+    Check(tris > 0 && tris < 120_000, $"mesh: {file} tris sane ({tris})");
+    Check(sw.Elapsed.TotalMilliseconds < 250,
+        $"mesh: {file} full build under 250 ms ({sw.Elapsed.TotalMilliseconds:F1})");
+    // single dirty-chunk rebuild (the per-edit cost)
+    double worstMs = 0; int worstTris = 0;
+    foreach (var chunkKey in chunks.Keys)
+    {
+        sw.Restart();
+        var rebuilt = MeshBuilder.BuildChunk(data.World, chunkKey);
+        sw.Stop();
+        if (sw.Elapsed.TotalMilliseconds > worstMs)
+        { worstMs = sw.Elapsed.TotalMilliseconds; worstTris = rebuilt.Triangles; }
+    }
+    Console.WriteLine($"PERF {file}: worst dirty-chunk rebuild tris={worstTris} ms={worstMs:F2}");
+    Check(worstMs < 50,
+        $"mesh: {file} worst dirty-chunk rebuild under 50 ms ({worstMs:F2})");
+    // walls-down hides upper structure
+    var down = MeshBuilder.BuildAll(data.World, hideAboveY: 1.5);
+    long downTris = down.Values.Sum(m => (long)m.Triangles);
+    Check(downTris < tris, $"mesh: {file} walls-down fewer tris ({downTris} < {tris})");
+    // every vertex has colour + tile uv
+    var m0 = chunks.Values.First();
+    Check(m0.Colors.Length == m0.Vertices.Length && m0.Uvs.Length == m0.Vertices.Length / 3 * 2,
+        $"mesh: {file} vertex colour + tile uv present");
+}
+
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
