@@ -36,3 +36,32 @@ test('patchAtlasMaterial injects world-space sampling, one shared program', () =
   assert.match(shader.fragmentShader, /fract\(p \* 0\.5\)/);
   assert.equal(mat.customProgramCacheKey(), 'delta-atlas');
 });
+
+test('_atlasTex placeholder is a canvas texture, not DataTexture (black-buildings regression)', async () => {
+  const { ThreeBuildAdapter } = await import('../adapters/three/ThreeBuildAdapter.js');
+  class FakeTex { constructor(image) { this.image = image; } }
+  class FakeDataTex extends FakeTex { constructor(data, w, h) { super({ data, width: w, height: h }); this.isDataTexture = true; } }
+  let onLoad;
+  const THREE = {
+    CanvasTexture: FakeTex, DataTexture: FakeDataTex,
+    NearestFilter: 1, NearestMipmapLinearFilter: 2, sRGBEncoding: 3,
+    TextureLoader: class { load(url, ok) { onLoad = ok; } },
+  };
+  globalThis.document = {
+    createElement: () => ({ width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {} }) }),
+  };
+  try {
+    const a = Object.create(ThreeBuildAdapter.prototype);
+    a.T = THREE; a.propBase = ''; a.atlasUrl = 'assets/textures/delta_atlas.png';
+    a._atlasShared = { on: { value: 0 } };
+    const tex = a._atlasTex();
+    assert.ok(!tex.isDataTexture, 'placeholder must not be a DataTexture');
+    assert.equal(tex.flipY, false);
+    const img = { width: 512, height: 512 };
+    onLoad({ image: img });
+    assert.equal(tex.image, img);
+    assert.equal(a._atlasShared.on.value, 1);
+  } finally {
+    delete globalThis.document;
+  }
+});
