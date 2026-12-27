@@ -237,29 +237,27 @@ export class ThreeBuildAdapter {
   _atlasTex() {
     if (this._atlas) return this._atlas;
     const T = this.T;
-    // 1x1 white until the PNG lands (flat colour), then swap image in place.
-    // Must be a regular (canvas) texture, NOT DataTexture: three uploads
-    // DataTextures from image.data, which an HTMLImageElement lacks, so the
-    // swapped-in PNG uploaded as an empty black texture (black buildings).
+    // The map is the TextureLoader texture itself — no placeholder image and
+    // no tex.image swap ever (both placeholder variants uploaded as empty
+    // black textures: black buildings). Until the PNG lands the texture has
+    // no image, and the shader's uAtlasOn=0 branch does not sample it at
+    // all, so materials render flat colour; onLoad flips sampling on.
     let tex;
-    if (typeof document !== 'undefined' && T.CanvasTexture) {
-      const c = document.createElement('canvas'); c.width = c.height = 1;
-      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 1, 1);
-      tex = new T.CanvasTexture(c);
-    } else {
-      tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    }
-    tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestMipmapLinearFilter;
-    tex.generateMipmaps = true; tex.flipY = false;
-    if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace; else if (T.sRGBEncoding) tex.encoding = T.sRGBEncoding;
-    tex.needsUpdate = true;
-    this._atlas = tex;
     if (typeof document !== 'undefined' && T.TextureLoader) {
-      new T.TextureLoader().load(this.propBase + this.atlasUrl,
-        loaded => { tex.image = loaded.image; tex.needsUpdate = true; this._atlasShared.on.value = 1; },
+      tex = new T.TextureLoader().load(this.propBase + this.atlasUrl,
+        () => { this._atlasShared.on.value = 1; },
         undefined,
         () => { this._atlasFailed = true; /* flat fallback, never breaks the build */ });
+    } else {
+      tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      tex.needsUpdate = true;
     }
+    // No mipmaps: chunky texels at 32/m, and an incomplete mipmap chain is
+    // another way to sample black.
+    tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestFilter;
+    tex.generateMipmaps = false; tex.flipY = false;
+    if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace; else if (T.sRGBEncoding) tex.encoding = T.sRGBEncoding;
+    this._atlas = tex;
     return tex;
   }
   /** Shared atlas material for a tile + tint; cached, so draw calls do not grow. */

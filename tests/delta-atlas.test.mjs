@@ -34,33 +34,53 @@ test('patchAtlasMaterial injects world-space sampling, one shared program', () =
   assert.equal(shader.uniforms.uAtlasOn, shared.on);
   assert.match(shader.vertexShader, /USE_INSTANCING/);
   assert.match(shader.fragmentShader, /fract\(p \* 0\.5\)/);
+  // Off branch (atlas not loaded) must not sample the map at all: an
+  // imageless/incomplete texture samples black. Exactly one map sample.
+  assert.match(shader.fragmentShader, /sampledDiffuseColor = vec4\(1\.0\);/);
+  assert.equal(shader.fragmentShader.match(/texture2D\(map/g).length, 1);
   assert.equal(mat.customProgramCacheKey(), 'delta-atlas');
 });
 
-test('_atlasTex placeholder is a canvas texture, not DataTexture (black-buildings regression)', async () => {
+test('_atlasTex is the TextureLoader texture itself, no placeholder/swap (black-buildings regression)', async () => {
   const { ThreeBuildAdapter } = await import('../adapters/three/ThreeBuildAdapter.js');
-  class FakeTex { constructor(image) { this.image = image; } }
-  class FakeDataTex extends FakeTex { constructor(data, w, h) { super({ data, width: w, height: h }); this.isDataTexture = true; } }
-  let onLoad;
+  class FakeTex { constructor() { this.image = undefined; } }
+  let onLoad, onError, loadedTex;
   const THREE = {
-    CanvasTexture: FakeTex, DataTexture: FakeDataTex,
-    NearestFilter: 1, NearestMipmapLinearFilter: 2, sRGBEncoding: 3,
-    TextureLoader: class { load(url, ok) { onLoad = ok; } },
+    NearestFilter: 1, sRGBEncoding: 3,
+    TextureLoader: class {
+      load(url, ok, _progress, err) {
+        assert.equal(url, 'assets/textures/delta_atlas.png');
+        onLoad = ok; onError = err;
+        return (loadedTex = new FakeTex());
+      }
+    },
   };
-  globalThis.document = {
-    createElement: () => ({ width: 0, height: 0, getContext: () => ({ fillStyle: '', fillRect() {} }) }),
-  };
+  globalThis.document = {};
   try {
     const a = Object.create(ThreeBuildAdapter.prototype);
     a.T = THREE; a.propBase = ''; a.atlasUrl = 'assets/textures/delta_atlas.png';
     a._atlasShared = { on: { value: 0 } };
     const tex = a._atlasTex();
-    assert.ok(!tex.isDataTexture, 'placeholder must not be a DataTexture');
+    assert.equal(tex, loadedTex, 'map must be the loader texture, not a placeholder');
+    assert.equal(tex.image, undefined, 'no placeholder image is ever assigned');
+    assert.equal(tex.magFilter, THREE.NearestFilter);
+    assert.equal(tex.minFilter, THREE.NearestFilter, 'no mipmap min filter');
+    assert.equal(tex.generateMipmaps, false);
     assert.equal(tex.flipY, false);
-    const img = { width: 512, height: 512 };
-    onLoad({ image: img });
-    assert.equal(tex.image, img);
-    assert.equal(a._atlasShared.on.value, 1);
+    assert.equal(tex.encoding, THREE.sRGBEncoding);
+    assert.equal(a._atlasShared.on.value, 0, 'sampling stays off until load');
+    onLoad(tex);
+    assert.equal(a._atlasShared.on.value, 1, 'on flips only on load');
+    assert.equal(tex.image, undefined, 'load handler never swaps tex.image');
+
+    // Load failure: flat fallback, sampling never turns on.
+    const b = Object.create(ThreeBuildAdapter.prototype);
+    b.T = THREE; b.propBase = ''; b.atlasUrl = 'assets/textures/delta_atlas.png';
+    b._atlasShared = { on: { value: 0 } };
+    b._atlasTex();
+    onError(new Error('404'));
+    assert.equal(b._atlasFailed, true);
+    assert.equal(b._atlasShared.on.value, 0);
   } finally {
     delete globalThis.document;
   }

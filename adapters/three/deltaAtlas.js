@@ -55,7 +55,7 @@ export function tileForColor(css) {
 /**
  * Patch a MeshStandardMaterial (must have .map set) to sample one atlas tile
  * in world space. uniforms: uTile (vec2 grid cell), uTileLum, uAtlasOn
- * (0 = sample map normally; used before load / on load failure = flat).
+ * (0 = flat colour, map not sampled at all; before load / on load failure).
  */
 export function patchAtlasMaterial(mat, tileName, shared) {
   const i = tileIndex(tileName);
@@ -88,11 +88,10 @@ export function patchAtlasMaterial(mat, tileName, shared) {
             sampledDiffuseColor = texture2D(map, (uTile + cell) / 8.0);
             sampledDiffuseColor.rgb /= max(uTileLum, 0.05); // keep paint colour average
           } else {
-            #ifdef USE_UV
-            sampledDiffuseColor = texture2D(map, vUv); // three r12x
-          #else
-            sampledDiffuseColor = texture2D(map, vMapUv);
-          #endif
+            // Atlas not loaded (or failed): flat colour. Never sample map
+            // here — it may have no image yet, and sampling an imageless /
+            // incomplete texture returns black.
+            sampledDiffuseColor = vec4(1.0);
           }
           diffuseColor *= sampledDiffuseColor;
           float dth = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
