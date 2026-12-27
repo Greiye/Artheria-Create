@@ -3489,11 +3489,10 @@
             sampledDiffuseColor = texture2D(map, (uTile + cell) / 8.0);
             sampledDiffuseColor.rgb /= max(uTileLum, 0.05); // keep paint colour average
           } else {
-            #ifdef USE_UV
-            sampledDiffuseColor = texture2D(map, vUv); // three r12x
-          #else
-            sampledDiffuseColor = texture2D(map, vMapUv);
-          #endif
+            // Atlas not loaded (or failed): flat colour. Never sample map
+            // here \u2014 it may have no image yet, and sampling an imageless /
+            // incomplete texture returns black.
+            sampledDiffuseColor = vec4(1.0);
           }
           diffuseColor *= sampledDiffuseColor;
           float dth = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
@@ -3873,30 +3872,10 @@
       if (this._atlas) return this._atlas;
       const T2 = this.T;
       let tex;
-      if (typeof document !== "undefined" && T2.CanvasTexture) {
-        const c = document.createElement("canvas");
-        c.width = c.height = 1;
-        const g = c.getContext("2d");
-        g.fillStyle = "#fff";
-        g.fillRect(0, 0, 1, 1);
-        tex = new T2.CanvasTexture(c);
-      } else {
-        tex = new T2.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-      }
-      tex.magFilter = T2.NearestFilter;
-      tex.minFilter = T2.NearestMipmapLinearFilter;
-      tex.generateMipmaps = true;
-      tex.flipY = false;
-      if (T2.SRGBColorSpace) tex.colorSpace = T2.SRGBColorSpace;
-      else if (T2.sRGBEncoding) tex.encoding = T2.sRGBEncoding;
-      tex.needsUpdate = true;
-      this._atlas = tex;
       if (typeof document !== "undefined" && T2.TextureLoader) {
-        new T2.TextureLoader().load(
+        tex = new T2.TextureLoader().load(
           this.propBase + this.atlasUrl,
-          (loaded) => {
-            tex.image = loaded.image;
-            tex.needsUpdate = true;
+          () => {
             this._atlasShared.on.value = 1;
           },
           void 0,
@@ -3904,7 +3883,17 @@
             this._atlasFailed = true;
           }
         );
+      } else {
+        tex = new T2.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+        tex.needsUpdate = true;
       }
+      tex.magFilter = T2.NearestFilter;
+      tex.minFilter = T2.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.flipY = false;
+      if (T2.SRGBColorSpace) tex.colorSpace = T2.SRGBColorSpace;
+      else if (T2.sRGBEncoding) tex.encoding = T2.sRGBEncoding;
+      this._atlas = tex;
       return tex;
     }
     /** Shared atlas material for a tile + tint; cached, so draw calls do not grow. */
