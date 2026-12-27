@@ -9,15 +9,23 @@ through the shared building-file contract.
 
 - Open this folder in Godot 4.8 (.NET/mono build) and run, or:
   `godot --path godot/`
-- Viewer only for now: drag = orbit, wheel = zoom, `1` = parkour yard
-  fixture, `2` = tavern fixture, `-- --building=<path>` loads another
-  `.building.json`.
+- Opens on a seed house plot. Right/middle drag = orbit, wheel = zoom,
+  WASD = pan, Q/E = rotate camera, R = rotate tool, Ctrl+Z/Y = undo/redo,
+  `0` seed, `1` parkour yard, `2` tavern, `-- --building=<path>` loads
+  another `.building.json`.
+- Bottom dock mirrors the online sandbox: Build (Structure/Blocks/Parkour),
+  Edit (paint/replace/carve), Furnish; Terrain/Power/Generate are present
+  but disabled (slice 3). Wall/room drag between grid points; stamps,
+  pieces and decor click-place with a valid/invalid ghost. Material
+  swatches, wall height 1-4 m, thin/block thickness. Top bar: undo/redo,
+  walls-down, textures toggle, cost, Save/Load (build-world v3 JSON),
+  Export building (Delver / Iron Sparrow, name/front/district fields).
 - Tests (headless, no Godot needed):
   `dotnet run --project godot/tests -c Release`
 
 ## Slice status
 
-**Slice 1 — core + export proof (this).**
+**Slice 1 — core + export proof.**
 - `core/` pure C# (no Godot types): cells, edge walls, pieces, one support
   graph with collapse, undo/redo, `build-world` v3 load/serialize with the
   same field names as the JS core. Decor/markers/roofs and unmodelled fields
@@ -39,11 +47,45 @@ Known slice-1 simplifications vs the JS core:
   terrain data in saves round-trips untouched).
 - Piece contact via fattened AABBs, not OBB separating-axis tests.
 - Load does not settle/collapse (files load as authored); edits do settle.
-- No decor placement/host-fall, wiring, stamps, snapping, or editing UI.
+- No decor host-fall, wiring, piece snapping, or smooth-roof editing yet.
 
-**Next:** slice 2 builder UI (ghost preview, place/carve/paint, walls,
-pieces, decor, walls-down, save/load, export buttons); slice 3 roofs,
-blueprints, terrain, electrical, pawn builder; slice 4 walk mode.
+**Slice 2 — builder (this).**
+- Full builder UI above; seed house plot; decor placement (proxy boxes,
+  GLB props later); paint/replace/carve; walls-down; save/load/export.
+- Delta atlas texturing: one shared shader material, vertex colour +
+  atlas tile in UV, triplanar world-space sampling at 32 texels/m (same
+  method as JS `deltaAtlas.js`). The atlas PNG at the repo root is loaded
+  when running from the repo; otherwise an equivalent 32-tile atlas is
+  generated in code (snapshot pushes are text-only, so no PNG copy in
+  `godot/` yet). Textures toggle = flat-colour fallback.
+- Performance design: one merged mesh per 32 m chunk, cell faces culled
+  and greedy-merged, edge walls merged into runs, pieces/decor baked in.
+  Edits rebuild only dirty chunks; ghost is one pooled mesh; camera/ghost
+  update allocates nothing per frame.
+
+### Benchmarks (slice 2, this VM)
+
+Headless core mesh build (`dotnet run --project godot/tests -c Release`,
+PERF lines; timings vary with machine load):
+
+| Scene | Cells+walls | Chunk meshes (draw calls) | Triangles | Full mesh build | Worst dirty-chunk rebuild |
+|---|---|---|---|---|---|
+| Tavern fixture | 10,164 + 3,706 | 6 | 3,712 | ~15-55 ms | ~3.7 ms |
+| Parkour yard | 1,470 + 1,662 | 3 | 4,838 | ~30-90 ms | ~4.0 ms |
+| Seed house | 258 + 380 | 4 | 1,100 | <1 ms edit rebuild | — |
+
+Whole-scene draw calls in-engine (xvfb, OpenGL software renderer,
+1280x720, incl. UI + shadow pass): seed 118, tavern 121, yard 111 —
+the building itself is the chunk count above plus ground/trees/ghost;
+the rest is UI canvas items and shadow rendering. Frame ms under
+software GL (~280-380 ms) is not representative of a real GPU; mesh
+counts above are the portable numbers. For comparison the online
+sandbox rendered the tavern shell as ~120 boxes / ~1.4k tris at
+25 draw calls (one mesh per colour) before decor/pieces; slice 2
+renders the whole tavern (cells+walls+decor) in 6 chunk meshes.
+
+**Next:** slice 3 roofs (smooth prism), blueprints, terrain, electrical,
+pawn builder; slice 4 walk mode.
 
 ## Export contract
 

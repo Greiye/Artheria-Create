@@ -100,7 +100,12 @@ public sealed class BuildWorld
     {
         public Dictionary<NodeKey, (object? before, object? after)> Nodes = new();
         public List<NodeKey> Collapsed = new();
+        public string? DecorBefore; // decor JSON snapshot when an edit touches decor
+        public string? DecorAfter;
     }
+
+    public bool CanUndo => _undo.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
 
     // ---------- queries ----------
     public bool Has(NodeKey k) => k.IsPiece ? Pieces.ContainsKey(k.PieceId)
@@ -353,13 +358,16 @@ public sealed class BuildWorld
         RawSet(k, v);
     }
 
-    private void Begin() => _rec = new EditRecord();
+    private void Begin() => _rec = new EditRecord { DecorBefore = Decor.ToJsonString() };
 
     private IReadOnlyList<NodeKey> Commit()
     {
         var r = _rec!;
         _rec = null;
-        if (r.Nodes.Count > 0)
+        string decorAfter = Decor.ToJsonString();
+        if (decorAfter == r.DecorBefore) { r.DecorBefore = null; }
+        else r.DecorAfter = decorAfter;
+        if (r.Nodes.Count > 0 || r.DecorAfter is not null)
         {
             _undo.Add(r);
             if (_undo.Count > 200) _undo.RemoveAt(0);
@@ -424,12 +432,81 @@ public sealed class BuildWorld
         return Has(NodeKey.Piece(id)) ? id : -1;
     }
 
+    /// <summary>Paint cells/walls a hex colour (null clears), undoable.</summary>
+    public void Paint(IEnumerable<NodeKey> items, string? hex)
+    {
+        Begin();
+        foreach (var k in items)
+        {
+            if (k.IsPiece) continue;
+            if (k.IsWall && Walls.TryGetValue(k.Grid, out var w))
+            {
+                var c = w.Clone();
+                c.Paint0 = hex is null ? null : JsonValue.Create(hex);
+                c.Paint1 = hex is null ? null : JsonValue.Create(hex);
+                Set(k, c);
+            }
+            else if (!k.IsWall && Cells.TryGetValue(k.Grid, out var cell))
+            {
+                var c = cell.Clone();
+                c.Paint = hex is null ? null : JsonValue.Create(hex);
+                Set(k, c);
+            }
+        }
+        Commit();
+    }
+
+    /// <summary>Change material of existing nodes in place, undoable.</summary>
+    public void ReplaceMaterial(IEnumerable<NodeKey> items, string mat)
+    {
+        if (!Catalog.Materials.ContainsKey(mat)) throw new ArgumentException($"Unknown material {mat}");
+        Begin();
+        foreach (var k in items)
+        {
+            if (k.IsPiece && Pieces.TryGetValue(k.PieceId, out var p))
+            { var c = p.Clone(); c.Mat = mat; Set(k, c); }
+            else if (k.IsWall && Walls.TryGetValue(k.Grid, out var w))
+            { var c = w.Clone(); c.Mat = mat; Set(k, c); }
+            else if (!k.IsWall && Cells.TryGetValue(k.Grid, out var cell))
+            { var c = cell.Clone(); c.Mat = mat; Set(k, c); }
+        }
+        Settle();
+        Commit();
+    }
+
+    /// <summary>Add a decor object (raw JSON, JS shape), undoable. Returns its id.</summary>
+    public int PlaceDecor(JsonObject decor)
+    {
+        int id = 1;
+        foreach (var n in Decor)
+            if (n is JsonObject d && d["id"]?.GetValue<int>() is { } i) id = Math.Max(id, i + 1);
+        decor["id"] = id;
+        Begin();
+        Decor.Add(decor);
+        Commit();
+        return id;
+    }
+
+    public bool RemoveDecor(int id)
+    {
+        for (int i = 0; i < Decor.Count; i++)
+            if (Decor[i] is JsonObject d && d["id"]?.GetValue<int>() == id)
+            {
+                Begin();
+                Decor.RemoveAt(i);
+                Commit();
+                return true;
+            }
+        return false;
+    }
+
     public bool Undo()
     {
         if (_undo.Count == 0) return false;
         var r = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         foreach (var (k, e) in r.Nodes) RawSet(k, CloneNode(e.before));
+        if (r.DecorBefore is not null) Decor = (JsonArray)JsonNode.Parse(r.DecorBefore)!;
         _redo.Add(r);
         Recompute();
         return true;
@@ -441,6 +518,7 @@ public sealed class BuildWorld
         var r = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         foreach (var (k, e) in r.Nodes) RawSet(k, CloneNode(e.after));
+        if (r.DecorAfter is not null) Decor = (JsonArray)JsonNode.Parse(r.DecorAfter)!;
         _undo.Add(r);
         Recompute();
         return true;
