@@ -70,7 +70,8 @@ for (let i = 0; i < 80; i++) {
 const PROPS = new URLSearchParams(location.search).get('props') || 'glb';
 const world = new BuildWorld({ decor: withTavernProps(withMonsterProps(withFloor2Props(withRuinProps(withCaveProps(withDungeonProps(BASE_DECOR, PROPS !== '0'), PROPS !== '0'), PROPS !== '0'), PROPS !== '0'), PROPS !== '0'), PROPS !== '0') });
 const LOD = new URLSearchParams(location.search).get('lod');
-const view = new ThreeBuildAdapter({ THREE, scene, world, propMode: PROPS === 'primitive' ? 'primitive' : 'glb', lodDist: LOD === '0' ? 0 : Number(LOD) || 25 });
+const TEXTURES = new URLSearchParams(location.search).get('textures'); // ?textures=0 = old canvas textures (Delta atlas A/B)
+const view = new ThreeBuildAdapter({ THREE, scene, world, propMode: PROPS === 'primitive' ? 'primitive' : 'glb', lodDist: LOD === '0' ? 0 : Number(LOD) || 25, textures: TEXTURES !== '0' });
 const grid = new PowerGrid(world);
 const elec = new ThreeElectric({ THREE, scene, world, grid, view });
 const pawn = new PawnBuilder(world, { start: { x: 3.2, y: 0, z: 6.5 } });

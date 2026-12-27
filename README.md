@@ -35,6 +35,32 @@ index.html       sandbox
 tests/           node --test
 ```
 
+## Delta atlas textures
+
+Chunky low-res look (reference: *Delta*, Steam 3714420; method copied, art
+original, same atlas as Parkour-Movement). One 512x512 PNG
+(`assets/textures/delta_atlas.png`, ~63 KB, generator
+`tools/make_delta_atlas.py`), 8x8 grid of 64px tiles, nearest-neighbour,
+albedo only — no normal/roughness maps. World-space triplanar sampling in
+`adapters/three/deltaAtlas.js` enforces **32 texels/metre** (one tile per
+2 m) on instanced blocks/walls, pieces, decor and roofs; materials are
+cached/shared, so draw calls do not grow. Tile is divided by its average
+luminance, so paint / instance colour keeps its exact average. Ghost, plan,
+cursor, integrity and overlay colours stay flat. Default ON;
+`textures: false` on the adapter (sandbox: `?textures=0`) falls back to the
+old procedural canvas textures; a missing atlas PNG also falls back flat.
+
+Tile index (row-major 0-31): stone_block, cracked_stone, cave_rock,
+cobble_floor, wood_planks, wood_dark, bark, dirt, moss_ground, grass,
+plaster, roof_tile, brick, metal_grate, rust_metal, iron_plate, gold,
+rune_stone, emissive_cyan, emissive_amber, emissive_red, cloth_red, canvas,
+sand, snow, water_teal, lava, bone, leather, thatch, stone_dark, marble.
+Catalog looks map: planks→wood_planks, blocks→stone_block, brick→brick,
+plain→plaster, straw→thatch, marble→marble, metal→iron_plate; decor colours
+pick a tile by hue family. Budget: textures <1 MB total, one shared shader
+program, no per-frame allocation. New texture = new tile in the generator,
+never a standalone file.
+
 ## Parkour obstacles (Parkour-Movement)
 
 The **Block** tool has a Parkour group, sized to the agility table of the [Parkour-Movement](https://github.com/Greiye/Parkour-Movement) module (8 is a normal person):

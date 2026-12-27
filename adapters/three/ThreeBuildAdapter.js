@@ -7,12 +7,16 @@ import { roofGeometry } from '../../core/roof.js';
 import { lodFar } from '../../core/lod.js';
 import { floorVisible } from '../../core/camera.js';
 import { previewWorldVines } from '../../core/Vines.js';
+import { LOOK_TILE, tileForColor, patchAtlasMaterial } from './deltaAtlas.js';
 
 export class ThreeBuildAdapter {
   // propMode: 'glb' (real low-poly models) | 'primitive' (retextured-primitive proxies:
   // one box per prop, the any-device fallback). Either way a prop is one decor def; the
   // mode only changes what makeDecor builds, so it can be A/B benchmarked and removed.
-  constructor({ THREE, scene, world, propMode = 'glb', propBase = '', lodDist = 25 }) {
+  constructor({ THREE, scene, world, propMode = 'glb', propBase = '', lodDist = 25, textures = true, atlasUrl = 'assets/textures/delta_atlas.png' }) {
+    // Delta atlas textures (default ON; textures:false / ?textures=0 in the sandbox
+    // = old procedural canvas textures). Ghost/plan/cursor stay flat either way.
+    this.textures = textures; this.atlasUrl = atlasUrl; this._atlasShared = { on: { value: 0 } }; this._atlasMats = {};
     this.T = THREE; this.scene = scene; this.world = world;
     this.propMode = propMode; this.propBase = propBase; this.lodDist = lodDist; this._models = new Map(); this._modelsReady = new Set(); this._lodProps = [];
     this.root = new THREE.Group(); scene.add(this.root);
@@ -94,7 +98,7 @@ export class ThreeBuildAdapter {
   }
   _pieceMat(m) {
     const def = this.world.mats[m];
-    return (this['pm_' + m] ||= new this.T.MeshStandardMaterial({ color: def.color, map: this._texture(def.look), roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 }));
+    return (this['pm_' + m] ||= this.textures ? this._atlasMat(LOOK_TILE[def.look] || 'stone_block', def.color, { roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 }) : new this.T.MeshStandardMaterial({ color: def.color, map: this._texture(def.look), roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 }));
   }
   _colorMat(css) { return (this.colorMats[css] ||= new this.T.MeshStandardMaterial({ color: new this.T.Color(css), roughness: 0.7, emissive: new this.T.Color(css).multiplyScalar(0.25) })); }
   makePiece(defId, material) {
@@ -230,6 +234,33 @@ export class ThreeBuildAdapter {
   }
 
   // ---------- textures ----------
+  _atlasTex() {
+    if (this._atlas) return this._atlas;
+    const T = this.T;
+    // 1x1 white until the PNG lands (flat colour), then swap image in place
+    const tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestMipmapLinearFilter;
+    tex.generateMipmaps = true; tex.flipY = false;
+    if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace; else if (T.sRGBEncoding) tex.encoding = T.sRGBEncoding;
+    tex.needsUpdate = true;
+    this._atlas = tex;
+    if (typeof document !== 'undefined' && T.TextureLoader) {
+      new T.TextureLoader().load(this.propBase + this.atlasUrl,
+        loaded => { tex.image = loaded.image; tex.needsUpdate = true; this._atlasShared.on.value = 1; },
+        undefined,
+        () => { this._atlasFailed = true; /* flat fallback, never breaks the build */ });
+    }
+    return tex;
+  }
+  /** Shared atlas material for a tile + tint; cached, so draw calls do not grow. */
+  _atlasMat(tile, color, opts = {}) {
+    const key = tile + '|' + color + '|' + (opts.roughness ?? 0.9) + '|' + (opts.metalness ?? 0) + '|' + (opts.emissive || '') + '|' + (opts.flatShading ? 1 : 0) + '|' + (opts.side ?? '');
+    return (this._atlasMats[key] ||= patchAtlasMaterial(new this.T.MeshStandardMaterial({
+      color, map: this._atlasTex(), roughness: opts.roughness ?? 0.9, metalness: opts.metalness ?? 0,
+      ...(opts.emissive ? { emissive: new this.T.Color(opts.emissive), emissiveIntensity: opts.emissiveIntensity ?? 1.4 } : {}),
+      ...(opts.flatShading ? { flatShading: true } : {}), ...(opts.side != null ? { side: opts.side } : {}),
+    }), tile, this._atlasShared));
+  }
   _texture(look) {
     if (this.tex[look]) return this.tex[look];
     const s = 64, c = document.createElement('canvas'); c.width = c.height = s;
@@ -261,7 +292,7 @@ export class ThreeBuildAdapter {
     if (im && im.instanceMatrix.count >= need) return im;
     const cap = Math.max(256, 2 ** Math.ceil(Math.log2(need + 1)));
     const [kind, id] = key.split(':'), def = this.world.mats[id];
-    const mat = im ? im.material : new this.T.MeshStandardMaterial({ map: this._texture(def.look), roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 });
+    const mat = im ? im.material : this.textures ? this._atlasMat(LOOK_TILE[def.look] || 'stone_block', '#ffffff', { roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 }) : new this.T.MeshStandardMaterial({ map: this._texture(def.look), roughness: def.look === 'metal' ? 0.5 : 0.9, metalness: def.look === 'metal' ? 0.4 : 0 });
     if (im) { this.root.remove(im); im.dispose(); }
     im = this._makeInst(mat, cap, true, true, this.geo[kind]);
     im.userData.mat = id; this.root.add(im);
@@ -309,22 +340,22 @@ export class ThreeBuildAdapter {
     for (const r of this.world.roofs || []) {
       const g = roofGeometry(r);
       // slopes in roof colour, gable ends in wall colour, ridge cap darker — 3 draws/roof
-      const part = (positions, color) => {
+      const part = (positions, color, tile) => {
         if (!positions.length) return;
         const geo = new this.T.BufferGeometry();
         geo.setAttribute('position', new this.T.Float32BufferAttribute(positions, 3));
         geo.computeVertexNormals();   // non-indexed => flat shading, clean low-poly facets
-        const m = new this.T.Mesh(geo, new this.T.MeshStandardMaterial({ color, roughness: 0.9, flatShading: true, side: this.T.DoubleSide }));
+        const m = new this.T.Mesh(geo, this.textures ? this._atlasMat(tile, color, { flatShading: true, side: this.T.DoubleSide }) : new this.T.MeshStandardMaterial({ color, roughness: 0.9, flatShading: true, side: this.T.DoubleSide }));
         m.castShadow = m.receiveShadow = true;
         this._roofGroup.add(m);
       };
       if (!floorVisible(r.y + 0.01, this.floorLevel)) continue;
       if (this.cut.mode === 'down') continue;   // walls down: roof down too, interior visible
       const base = new this.T.Color(r.color || '#b39a5e');
-      part(g.slopes, '#' + base.getHexString());
-      part(g.stripes, '#' + base.clone().multiplyScalar(0.78).getHexString());   // shingle bands
-      part(g.ends, r.wallColor || '#e4dccb');
-      part(g.ridge, r.ridgeColor || '#6f4a2c');
+      part(g.slopes, '#' + base.getHexString(), 'roof_tile');
+      part(g.stripes, '#' + base.clone().multiplyScalar(0.78).getHexString(), 'roof_tile');   // shingle bands
+      part(g.ends, r.wallColor || '#e4dccb', 'plaster');
+      part(g.ridge, r.ridgeColor || '#6f4a2c', 'wood_dark');
     }
   }
 
@@ -522,7 +553,10 @@ export class ThreeBuildAdapter {
     const cache = this._mc ||= {};
     // electric lights get their own glow material per device, so power can dim them one by one
     const M = (color, glow) => override || (def.elec && glow ? Object.assign(new T.MeshStandardMaterial({ color, roughness: 0.6, emissive: new T.Color(glow), emissiveIntensity: 0 }), { userData: { elecGlow: true } })
-      : (cache[color + (glow || '')] ||= Object.assign(new T.MeshStandardMaterial({ color, roughness: 0.85, ...(glow ? { emissive: new T.Color(glow), emissiveIntensity: 1.4 * this.glowMul } : {}) }), { userData: { glow: !!glow } })));
+      : (cache[color + (glow || '')] ||= Object.assign(this.textures
+          ? this._atlasMat(tileForColor(color), color, { roughness: 0.85, ...(glow ? { emissive: glow, emissiveIntensity: 1.4 * this.glowMul } : {}) })
+          : new T.MeshStandardMaterial({ color, roughness: 0.85, ...(glow ? { emissive: new T.Color(glow), emissiveIntensity: 1.4 * this.glowMul } : {}) }),
+        { userData: { glow: !!glow } })));
     const box = (w, h, d, x, y, z, col, glow, parent = g) => { const m = new T.Mesh(new T.BoxGeometry(w, h, d), M(col, glow)); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m; };
     const cyl = (r1, r2, h, x, y, z, col, glow, seg = 10) => { const m = new T.Mesh(new T.CylinderGeometry(r1, r2, h, seg), M(col, glow)); m.position.set(x, y, z); m.castShadow = true; g.add(m); return m; };
     const cone = (r, h, x, y, z, col, glow) => { const m = new T.Mesh(new T.ConeGeometry(r, h, 7), M(col, glow)); m.position.set(x, y, z); g.add(m); return m; };
