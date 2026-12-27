@@ -3872,7 +3872,17 @@
     _atlasTex() {
       if (this._atlas) return this._atlas;
       const T2 = this.T;
-      const tex = new T2.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      let tex;
+      if (typeof document !== "undefined" && T2.CanvasTexture) {
+        const c = document.createElement("canvas");
+        c.width = c.height = 1;
+        const g = c.getContext("2d");
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, 1, 1);
+        tex = new T2.CanvasTexture(c);
+      } else {
+        tex = new T2.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      }
       tex.magFilter = T2.NearestFilter;
       tex.minFilter = T2.NearestMipmapLinearFilter;
       tex.generateMipmaps = true;

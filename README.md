@@ -1,5 +1,7 @@
 # Artheria : Create (aka Building Module)
 
+> **Hiatus:** this online (Three.js / GitHub Pages) version is frozen as-is; development has moved to the standalone Godot version of Artheria Create.
+
 One building core for all of Mike's games. A single `BuildWorld` holds every kind of construction, and they all share **one support graph** (Valheim structural integrity + collapse), one undo stack and one save format:
 
 | Layer | Style | API |

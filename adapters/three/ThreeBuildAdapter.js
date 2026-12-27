@@ -237,8 +237,18 @@ export class ThreeBuildAdapter {
   _atlasTex() {
     if (this._atlas) return this._atlas;
     const T = this.T;
-    // 1x1 white until the PNG lands (flat colour), then swap image in place
-    const tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    // 1x1 white until the PNG lands (flat colour), then swap image in place.
+    // Must be a regular (canvas) texture, NOT DataTexture: three uploads
+    // DataTextures from image.data, which an HTMLImageElement lacks, so the
+    // swapped-in PNG uploaded as an empty black texture (black buildings).
+    let tex;
+    if (typeof document !== 'undefined' && T.CanvasTexture) {
+      const c = document.createElement('canvas'); c.width = c.height = 1;
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 1, 1);
+      tex = new T.CanvasTexture(c);
+    } else {
+      tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    }
     tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestMipmapLinearFilter;
     tex.generateMipmaps = true; tex.flipY = false;
     if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace; else if (T.sRGBEncoding) tex.encoding = T.sRGBEncoding;
