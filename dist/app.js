@@ -663,6 +663,12 @@
       return { valid: true, reason: null, add: add2, cost, ratio, order };
     }
     // ================= transactions =================
+    /** A fresh undo group: edits that share it become one undo step. Take a new one per action, a constant
+        name would merge the next action into the last one's step. */
+    undoGroup(name = "action") {
+      this.groupSeq = (this.groupSeq || 0) + 1;
+      return `${name}#${this.groupSeq}`;
+    }
     _begin(kind, group = null) {
       this.rec = { kind, group, cells: /* @__PURE__ */ new Map(), terrain: /* @__PURE__ */ new Map(), decor: [], collapsed: [], fell: [], wires: /* @__PURE__ */ new Map(), cut: [], roofs: null };
     }
@@ -990,21 +996,10 @@
         const onTop = hit.ground || hit.piece;
         const y0 = onTop ? Math.floor((hit.point.y + 0.01) / CELL) : hy + 1, [w, d] = r & 1 ? [def.fp[1], def.fp[0]] : def.fp;
         const cx = onTop ? Math.floor(hit.point.x / CELL) : hx, cz = onTop ? Math.floor(hit.point.z / CELL) : hz;
-        let x0 = cx - Math.floor(w / 2), z0 = cz - Math.floor(d / 2);
+        const x0 = cx - Math.floor(w / 2), z0 = cz - Math.floor(d / 2);
         const host = [], occ = [];
-        let snappedTo = null;
-        if (hit.point) {
-          const pts = this.snapPointsNear({ x: hit.point.x, y: hit.point.y, z: hit.point.z }, 0.3);
-          outer: for (const t of pts) for (const [ox, oz] of [[0, 0], [w, 0], [0, d], [w, d]]) {
-            const nx2 = Math.round(t.x / CELL) - ox, nz2 = Math.round(t.z / CELL) - oz;
-            if (Math.abs(nx2 - x0) <= 1 && Math.abs(nz2 - z0) <= 1 && (nx2 !== x0 || nz2 !== z0)) {
-              x0 = nx2;
-              z0 = nz2;
-              snappedTo = t;
-              break outer;
-            }
-          }
-        }
+        const onCorner = (t) => [x0, x0 + w].some((x) => Math.abs(t.x - x * CELL) < 1e-6) && [z0, z0 + d].some((z) => Math.abs(t.z - z * CELL) < 1e-6);
+        const snappedTo = hit.point ? this.snapPointsNear({ x: hit.point.x, y: hit.point.y, z: hit.point.z }, 0.3).find(onCorner) ?? null : null;
         const layers = def.flat ? 0 : Math.ceil(def.h / CELL - 1e-6);
         for (let i = 0; i < w; i++) for (let j = 0; j < d; j++) {
           if (!onTop) {
@@ -1396,7 +1391,7 @@
       this.clear();
       const mats = data?.mats || Object.keys(this.mats);
       if (data?.terrain) this.terrain.load(data.terrain);
-      for (const [x, y, z, i, p, sh] of data?.cells || []) if (this.mats[mats[i]]) this.cells.set(K(x, y, z), sh ? { m: mats[i], p: p || null, s: sh } : { m: mats[i], p: p || null });
+      for (const [x, y, z, i, p, sh] of data?.cells || []) if (this.mats[mats[i]] && sh !== "roof") this.cells.set(K(x, y, z), sh ? { m: mats[i], p: p || null, s: sh } : { m: mats[i], p: p || null });
       for (const [x, y, z, a, i, p0, p1] of data?.walls || []) if (this.mats[mats[i]]) this.walls.set(EK(x, y, z, a), { m: mats[i], p0: p0 || null, p1: p1 || null });
       for (const [id, defId, i, x, y, z, yaw] of data?.pieces || []) if (this.pieceDefs[defId] && this.mats[mats[i]]) this._linkPiece(PK(id), { defId, m: mats[i], pos: { x, y, z }, yaw });
       for (const d of data?.decor || []) if (this.decorDefs[d.type]) this._addDecor({ ...d });
@@ -1468,6 +1463,30 @@
     rquad(rp(r0, -1), rp(r1, -1), rp(r1, 1), rp(r0, 1));
     const positions = [...slopes, ...stripes, ...ends, ...ridge];
     return { positions, slopes, stripes, ends, ridge, rise, tris: positions.length / 9 };
+  }
+  function roofTopAt({ kind = "gable", x0, z0, x1, z1, y, pitch = 45, overhang = 0.3 }, x, z) {
+    const a = x0 - overhang, b = x1 + overhang, c = z0 - overhang, d = z1 + overhang;
+    if (x < a || x > b || z < c || z > d) return null;
+    const inX = Math.min(x - a, b - x), inZ = Math.min(z - c, d - z), alongX = b - a >= d - c;
+    return y + Math.tan(pitch * Math.PI / 180) * (kind === "hip" ? Math.min(inX, inZ) : alongX ? inZ : inX);
+  }
+  function roofShellCells(roof) {
+    const o = roof.overhang ?? 0.3, y0 = Math.round(roof.y / CELL), fill = /* @__PURE__ */ new Map(), out = [];
+    for (let x = Math.floor((roof.x0 - o) / CELL); x < Math.ceil((roof.x1 + o) / CELL); x++)
+      for (let z = Math.floor((roof.z0 - o) / CELL); z < Math.ceil((roof.z1 + o) / CELL); z++) {
+        const top = roofTopAt(roof, (x + 0.5) * CELL, (z + 0.5) * CELL);
+        if (top != null) fill.set(`${x},${z}`, [x, z, Math.max(y0, Math.floor(top / CELL - 0.5 + 1e-9) + 1)]);
+      }
+    for (const [x, z, end] of fill.values()) {
+      const inner = Math.min(end - 1, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([i, j]) => fill.get(`${x + i},${z + j}`)?.[2] ?? y0));
+      for (let y = y0; y < end; y++) if (y === y0 || y >= inner) out.push([x, y, z]);
+    }
+    return out;
+  }
+  function applyRoof(world, roof, stepped = []) {
+    const group = world.undoGroup("roof");
+    if (stepped.length) world.carve(stepped, { group });
+    return world.setRoofs([roof], { group });
   }
 
   // core/comfort.js
@@ -1567,6 +1586,7 @@
     return Number.isFinite(b.x0) ? b : null;
   }
   var inside = (b, p, pad = 0.01) => p && p.x >= b.x0 - pad && p.x <= b.x1 + pad && p.y >= b.y0 - pad && p.y <= b.y1 + pad && p.z >= b.z0 - pad && p.z <= b.z1 + pad;
+  var roofsOver = (roofs, b) => b ? roofs.filter((r) => r.x1 >= b.x0 - 1 && r.x0 <= b.x1 + 1 && r.z1 >= b.z0 - 1 && r.z0 <= b.z1 + 1) : [];
   function extractStructure(world, keys = null) {
     const full = world.serialize({ terrain: false });
     delete full.terrain;
@@ -1587,7 +1607,7 @@
     }
     full.decor = full.decor.filter((d) => decorIds.has(d.id));
     if (full.roofs) {
-      full.roofs = b ? full.roofs.filter((r) => r.x1 >= b.x0 - 1 && r.x0 <= b.x1 + 1 && r.z1 >= b.z0 - 1 && r.z0 <= b.z1 + 1) : [];
+      full.roofs = roofsOver(full.roofs, b);
       if (!full.roofs.length) delete full.roofs;
     }
     full.markers = b ? (full.markers || []).filter((m) => inside(b, m, 1)) : [];
@@ -1656,6 +1676,14 @@
   function measureSave(world, keys = null, front = "-z") {
     const b = boundsOf(world, keys);
     if (!b) return null;
+    for (const roof of keys ? roofsOver(world.roofs, b) : world.roofs) for (const [x, y, z] of roofShellCells(roof)) {
+      b.x0 = Math.min(b.x0, x * CELL);
+      b.x1 = Math.max(b.x1, (x + 1) * CELL);
+      b.y0 = Math.min(b.y0, y * CELL);
+      b.y1 = Math.max(b.y1, (y + 1) * CELL);
+      b.z0 = Math.min(b.z0, z * CELL);
+      b.z1 = Math.max(b.z1, (z + 1) * CELL);
+    }
     const sx = b.x1 - b.x0, sz = b.z1 - b.z0, h = b.y1 - b.y0;
     const across = front === "-x" || front === "+x" ? sz : sx, deep = front === "-x" || front === "+x" ? sx : sz;
     const tiles = (m) => Math.max(1, Math.ceil((m + 0.85) / GAME_TILE));
@@ -1680,6 +1708,18 @@
     }
     return out;
   }
+  function bakeRoofs(save) {
+    if (!save.roofs?.length) return;
+    let thatch = save.mats.indexOf("thatch");
+    if (thatch < 0) thatch = save.mats.push("thatch") - 1;
+    const taken = new Set(save.cells.map(([x, y, z]) => K(x, y, z)));
+    for (const roof of save.roofs) for (const [x, y, z] of roofShellCells(roof)) {
+      const k = K(x, y, z);
+      if (taken.has(k)) continue;
+      taken.add(k);
+      save.cells.push([x, y, z, thatch, roof.color || 0, "roof"]);
+    }
+  }
   function toBuildingFile(world, { name, districts = null, front = null, weight = 1, vines = null, keys = null, fittings = null } = {}) {
     const save = extractStructure(world, keys);
     if (!save.cells.length && !save.walls.length && !save.pieces.length) throw new Error("Nothing to export: the selection has no blocks, walls or pieces");
@@ -1695,6 +1735,7 @@
     if (!(wt > 0 && wt <= 100)) throw new Error("Weight must be above 0 and at most 100");
     const vn = vines == null ? null : Number(vines);
     if (vn != null && !(vn >= 0 && vn <= 2)) throw new Error("Vines must be from 0 to 2");
+    bakeRoofs(save);
     const power = world.power ? world.power.circuits(save.decor.map((d) => d.id)) : null;
     const fit = fittings && save.decor.length ? fittings(save.decor.map((d) => d.id)) : null;
     const decorDefs = usedDecorDefs(save, world.decorDefs);
@@ -1879,7 +1920,7 @@
         out.skipped++;
         continue;
       }
-      const flip = r === 1 || r === 2;
+      const flip = a === 0 ? r === 1 || r === 2 : r === 2 || r === 3;
       world._set(k, { m: mats[i], p0: (flip ? p1 : p0) || null, p1: (flip ? p0 : p1) || null });
       out.walls++;
     }
@@ -1889,8 +1930,8 @@
         continue;
       }
       const [px, pz] = rotPt(x, z, r);
-      const pv = world.evaluatePiece(defId, mats[i], { x: px + dx * CELL, y: y + dy * CELL, z: pz + dz * CELL }, yaw + r * Math.PI / 2);
-      if (!pv.valid) {
+      const pv = world.evaluatePiece(defId, mats[i], { x: px + dx * CELL, y: y + dy * CELL, z: pz + dz * CELL }, yaw - r * Math.PI / 2);
+      if (pv.reason === "Blocked") {
         out.skipped++;
         continue;
       }
@@ -1928,9 +1969,9 @@
       const nd = {
         id: world.nextDecor++,
         type: d.type,
-        r: ((d.r || 0) + r) % 4,
+        r: ((d.r || 0) - r + 4) % 4,
         pos: { x: px + dx * CELL, y: d.pos.y + dy * CELL, z: pz + dz * CELL },
-        yaw: (d.yaw || 0) + r * Math.PI / 2,
+        yaw: (d.yaw || 0) - r * Math.PI / 2,
         occ,
         host,
         bounds
@@ -1987,11 +2028,12 @@
       if (!groups.has(to)) groups.set(to, []);
       groups.get(to).push(k);
     }
+    const group = world.undoGroup("tier-upgrade");
     let changed = 0;
     const byPair = {};
     for (const [to, ks] of groups) {
       const from = world.node(ks[0]).m;
-      world.replace(ks, to, { group: "tier-upgrade" });
+      world.replace(ks, to, { group });
       changed += ks.length;
       byPair[`${from}\u2192${to}`] = ks.length;
     }
@@ -6492,8 +6534,7 @@
         return;
       }
       const stepped = best.filter((k) => k >= 0 && world.cells.get(k)?.m === "thatch").map(unK);
-      if (stepped.length) world.carve(stepped, { group: "roof" });
-      world.setRoofs([roof], { group: "roof" });
+      applyRoof(world, roof, stepped);
       view.dirty = true;
       ui.pop = null;
       toast(`${kind} roof ${roof.pitch}\xB0 \u2014 smooth prism, one mesh`);
@@ -7545,14 +7586,15 @@
       }
       if (P8?.zoop) {
         let placed = 0;
+        const group = world.undoGroup("zoop");
         for (const pt of P8.zoop) {
           if (S2.tool === "decor") {
             const cell = [Math.floor(pt.x / CELL), Math.floor(pt.y / CELL) - 1, Math.floor(pt.z / CELL)];
             const pv = world.decorPreview(S2.decor, { cell, normal: [0, 1, 0], point: pt }, S2.r);
-            if (pv.valid && world.placeDecor(pv, { group: "zoop" })) placed++;
+            if (pv.valid && world.placeDecor(pv, { group })) placed++;
           } else {
             const pv = world.piecePreview(S2.piece, S2.mat, pt, S2.yaw, { snap: "grid" });
-            if (pv.valid && world.placePiece(pv, { group: "zoop" })) placed++;
+            if (pv.valid && world.placePiece(pv, { group })) placed++;
           }
         }
         toast(`Zoop placed ${placed}/${P8.zoop.length} \xB7 one undo step`);
