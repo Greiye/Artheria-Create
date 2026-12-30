@@ -282,6 +282,9 @@ export class BuildWorld {
   }
 
   // ================= transactions =================
+  /** A fresh undo group: edits that share it become one undo step. Take a new one per action, a constant
+      name would merge the next action into the last one's step. */
+  undoGroup(name = 'action') { this.groupSeq = (this.groupSeq || 0) + 1; return `${name}#${this.groupSeq}`; }
   _begin(kind, group = null) { this.rec = { kind, group, cells: new Map(), terrain: new Map(), decor: [], collapsed: [], fell: [], wires: new Map(), cut: [], roofs: null }; }
   _setWire(k, v) {
     const r = this.rec, prev = this.wires.get(k) ?? null;
@@ -505,18 +508,12 @@ export class BuildWorld {
       const onTop = hit.ground || hit.piece;
       const y0 = onTop ? Math.floor((hit.point.y + 0.01) / CELL) : hy + 1, [w, d] = r & 1 ? [def.fp[1], def.fp[0]] : def.fp;
       const cx = onTop ? Math.floor(hit.point.x / CELL) : hx, cz = onTop ? Math.floor(hit.point.z / CELL) : hz;
-      let x0 = cx - Math.floor(w / 2), z0 = cz - Math.floor(d / 2);
+      const x0 = cx - Math.floor(w / 2), z0 = cz - Math.floor(d / 2);
       const host = [], occ = [];
-      // Snap: align a footprint corner to the nearest world snap point (piece/cell/decor
-      // corners) when one is within reach — Valheim feel for furniture, not just pieces.
-      let snappedTo = null;
-      if (hit.point) {
-        const pts = this.snapPointsNear({ x: hit.point.x, y: hit.point.y, z: hit.point.z }, 0.3);
-        outer: for (const t of pts) for (const [ox, oz] of [[0, 0], [w, 0], [0, d], [w, d]]) {
-          const nx = Math.round(t.x / CELL) - ox, nz = Math.round(t.z / CELL) - oz;
-          if (Math.abs(nx - x0) <= 1 && Math.abs(nz - z0) <= 1 && (nx !== x0 || nz !== z0)) { x0 = nx; z0 = nz; snappedTo = t; break outer; }
-        }
-      }
+      // The footprint stays under the cursor: cells are the grid, so its corners already line up with
+      // cell and furniture corners. Only report the snap point it sits on, for the ghost's marker.
+      const onCorner = t => [x0, x0 + w].some(x => Math.abs(t.x - x * CELL) < 1e-6) && [z0, z0 + d].some(z => Math.abs(t.z - z * CELL) < 1e-6);
+      const snappedTo = hit.point ? this.snapPointsNear({ x: hit.point.x, y: hit.point.y, z: hit.point.z }, 0.3).find(onCorner) ?? null : null;
       const layers = def.flat ? 0 : Math.ceil(def.h / CELL - 1e-6);
       for (let i = 0; i < w; i++) for (let j = 0; j < d; j++) {
         if (!onTop) { const hk = K(x0 + i, y0 - 1, z0 + j); if (!this.cells.has(hk)) return bad('Needs solid floor under the whole footprint'); host.push(hk); }
@@ -783,7 +780,8 @@ export class BuildWorld {
     this.clear();
     const mats = data?.mats || Object.keys(this.mats);
     if (data?.terrain) this.terrain.load(data.terrain);
-    for (const [x, y, z, i, p, sh] of data?.cells || []) if (this.mats[mats[i]]) this.cells.set(K(x, y, z), sh ? { m: mats[i], p: p || null, s: sh } : { m: mats[i], p: p || null });
+    // cells of shape 'roof' are smooth roofs baked for the games (toBuildingFile); `roofs` holds the real ones
+    for (const [x, y, z, i, p, sh] of data?.cells || []) if (this.mats[mats[i]] && sh !== 'roof') this.cells.set(K(x, y, z), sh ? { m: mats[i], p: p || null, s: sh } : { m: mats[i], p: p || null });
     for (const [x, y, z, a, i, p0, p1] of data?.walls || []) if (this.mats[mats[i]]) this.walls.set(EK(x, y, z, a), { m: mats[i], p0: p0 || null, p1: p1 || null });
     for (const [id, defId, i, x, y, z, yaw] of data?.pieces || []) if (this.pieceDefs[defId] && this.mats[mats[i]]) this._linkPiece(PK(id), { defId, m: mats[i], pos: { x, y, z }, yaw });
     for (const d of data?.decor || []) if (this.decorDefs[d.type]) this._addDecor({ ...d });

@@ -1,6 +1,6 @@
 /* Sandbox entry. Bundled to dist/app.js (npm run build) so index.html also works when opened as a file. */
 import { BuildWorld, CELL, K, keyOf, unK, supportColor, LAYERS, DECOR as BASE_DECOR } from '../core/BuildWorld.js';
-import { roofOverCells, ROOF_PITCHES, ROOF_COLORS } from '../core/roof.js';
+import { roofOverCells, applyRoof, ROOF_PITCHES, ROOF_COLORS } from '../core/roof.js';
 import { comfortItems, ComfortBuff, COMFORT_VERBS } from '../core/comfort.js';
 import { validateBuilding } from '../core/validate.js';
 import { makeBlueprint, stampBlueprint, blueprintFootprint } from '../core/blueprint.js';
@@ -273,8 +273,7 @@ function addRoof(kind) {
   if (!roof) { toast('Build some walls first'); return; }
   // Remove the stepped thatch blocks the smooth prism replaces (undoable via carve).
   const stepped = best.filter(k => k >= 0 && world.cells.get(k)?.m === 'thatch').map(unK);
-  if (stepped.length) world.carve(stepped, { group: 'roof' });
-  world.setRoofs([roof], { group: 'roof' }); view.dirty = true; ui.pop = null;
+  applyRoof(world, roof, stepped); view.dirty = true; ui.pop = null;
   toast(`${kind} roof ${roof.pitch}° — smooth prism, one mesh`);
 }
 const comfortBuff = new ComfortBuff();
@@ -981,15 +980,15 @@ function endDrag() {
     renderUI(); return;
   }
   if (P?.zoop) {
-    let placed = 0;
+    let placed = 0; const group = world.undoGroup('zoop');
     for (const pt of P.zoop) {
       if (S.tool === 'decor') {
         const cell = [Math.floor(pt.x / CELL), Math.floor(pt.y / CELL) - 1, Math.floor(pt.z / CELL)];
         const pv = world.decorPreview(S.decor, { cell, normal: [0, 1, 0], point: pt }, S.r);
-        if (pv.valid && world.placeDecor(pv, { group: 'zoop' })) placed++;
+        if (pv.valid && world.placeDecor(pv, { group })) placed++;
       } else {
         const pv = world.piecePreview(S.piece, S.mat, pt, S.yaw, { snap: 'grid' });
-        if (pv.valid && world.placePiece(pv, { group: 'zoop' })) placed++;
+        if (pv.valid && world.placePiece(pv, { group })) placed++;
       }
     }
     toast(`Zoop placed ${placed}/${P.zoop.length} · one undo step`); roomToast(); renderUI(); return;

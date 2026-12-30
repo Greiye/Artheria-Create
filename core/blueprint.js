@@ -44,6 +44,7 @@ function shiftDecor(d, dx, dy, dz) {
 }
 
 // 90° rotation of a unit cell square / a vertex / a metre point about the origin.
+// One step takes +x to +z, which is a yaw of -90° (yaw +90° takes +x to -z, see basis()).
 const rotCell = ([x, z], r) => [[x, z], [-z - 1, x], [-x - 1, -z - 1], [z, -x - 1]][r & 3];
 const rotVert = ([x, z], r) => [[x, z], [-z, x], [-x, -z], [z, -x]][r & 3];
 const rotPt = (x, z, r) => [[x, z], [-z, x], [-x, -z], [z, -x]][r & 3];
@@ -82,15 +83,16 @@ export function stampBlueprint(world, bp, { dx = 0, dz = 0, dy = 0, rot = 0 } = 
   for (const [x, y, z, a, i, p0, p1] of bp.walls || []) {
     const e = rotEdge([x, y, z, a], r), k = EK(e[0] + dx, e[1] + dy, e[2] + dz, e[3]);
     if (world.has(k) || !world.mats[mats[i]]) { out.skipped++; continue; }
-    // paint sides swap when the segment direction flips under rotation
-    const flip = r === 1 || r === 2;
+    // p0 faces the minus side; swap when the turn points that side the other way
+    const flip = a === 0 ? r === 1 || r === 2 : r === 2 || r === 3;
     world._set(k, { m: mats[i], p0: (flip ? p1 : p0) || null, p1: (flip ? p0 : p1) || null }); out.walls++;
   }
   for (const [, defId, i, x, y, z, yaw] of bp.pieces || []) {
     if (!world.pieceDefs[defId] || !world.mats[mats[i]]) { out.skipped++; continue; }
     const [px, pz] = rotPt(x, z, r);
-    const pv = world.evaluatePiece(defId, mats[i], { x: px + dx * CELL, y: y + dy * CELL, z: pz + dz * CELL }, yaw + r * Math.PI / 2);
-    if (!pv.valid) { out.skipped++; continue; }
+    const pv = world.evaluatePiece(defId, mats[i], { x: px + dx * CELL, y: y + dy * CELL, z: pz + dz * CELL }, yaw - r * Math.PI / 2);
+    // support is only known once everything stands: _settle below drops what nothing holds up
+    if (pv.reason === 'Blocked') { out.skipped++; continue; }
     world._set('p' + world.nextPiece++, { defId, m: mats[i], pos: pv.pos, yaw: pv.yaw }); out.pieces++;
   }
   const idMap = new Map();
@@ -109,9 +111,9 @@ export function stampBlueprint(world, bp, { dx = 0, dz = 0, dy = 0, rot = 0 } = 
       ? (idMap.has(d.host.decor) ? { decor: idMap.get(d.host.decor) } : null)
       : { cells: (d.host?.cells || []).map(k => rotKey(k, r, dx, dy, dz)) };
     if (!host || (host.cells && host.cells.some(k => !world.has(k)))) { out.skipped++; continue; }
-    const nd = { id: world.nextDecor++, type: d.type, r: ((d.r || 0) + r) % 4,
+    const nd = { id: world.nextDecor++, type: d.type, r: ((d.r || 0) - r + 4) % 4,
       pos: { x: px + dx * CELL, y: d.pos.y + dy * CELL, z: pz + dz * CELL },
-      yaw: (d.yaw || 0) + r * Math.PI / 2, occ, host, bounds };
+      yaw: (d.yaw || 0) - r * Math.PI / 2, occ, host, bounds };
     world._addDecor(nd); world.rec.decor.push({ op: 'add', d: nd }); idMap.set(d.id, nd.id); out.decor++;
   }
   if (bp.roofs?.length) {

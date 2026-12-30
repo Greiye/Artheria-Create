@@ -16,10 +16,11 @@ export function upgradeTier(world, keys) {
     if (!groups.has(to)) groups.set(to, []);
     groups.get(to).push(k);
   }
+  const group = world.undoGroup('tier-upgrade');
   let changed = 0; const byPair = {};
   for (const [to, ks] of groups) {
     const from = world.node(ks[0]).m;
-    world.replace(ks, to, { group: 'tier-upgrade' });
+    world.replace(ks, to, { group });
     changed += ks.length; byPair[`${from}→${to}`] = ks.length;
   }
   return { changed, byPair, cost: 0 };

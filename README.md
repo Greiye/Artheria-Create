@@ -321,7 +321,9 @@ Menu -> Gable/Hip roof adds a flat-shaded prism roof over the current building f
 at a snapped pitch (30/45/60 degrees, Menu -> Roof pitch cycles), 0.3 m overhang, three meshes (slopes / gable ends in wall colour /
 ridge cap) / <=20 tris per roof — low-poly without voxel steps. Roof records
 (`{kind,x0,z0,x1,z1,y,pitch,overhang,color}`, metres) save in the optional `roofs`
-field and in building-file exports (`roofs`, pitch included); old readers ignore it.
+field and in building-file exports (`roofs`, pitch included). Exports also carry each roof as a hollow
+shell of thatch blocks (cell shape `roof`), because the games do not draw `roofs` yet; loading an export
+here drops those blocks, and a reader that draws `roofs` must skip them.
 Roof add/remove is undoable. Pitch doubles as movement data for game adapters
 (30 walkable, 45 slide, 60 wall). Manual slope pieces for custom roofs are the
 planned follow-up; generator output is the same record either way.
@@ -329,8 +331,8 @@ planned follow-up; generator output is the same record either way.
 ## Snap points, comfort, resources
 
 Pieces already snapped (auto/point/grid/free, Tab + Z/X, cyan/yellow/green markers).
-Decor now snaps too: footprint corners are world snap points, floor decor aligns a
-corner to a nearby snap point, and the ghost shows the same markers.
+Decor now snaps too: footprint corners are world snap points, floor decor stays
+on the cells you point at, whose corners line up with them, and the ghost shows the same markers.
 
 Comfort is by USE, not radius: chair/stool/rug = sit, bed = sleep, hearth/candles =
 warm, table = eat, bookshelf = read, banner/painting = admire. Standing nearby does

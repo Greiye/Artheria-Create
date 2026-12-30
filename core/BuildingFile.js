@@ -11,13 +11,15 @@
        "world": { ...BuildWorld.serialize({ terrain: false }) },  // format "build-world", version 3
        "power": { ... },                         // optional circuit table, see core/PowerRuntime.js
        "fittings": { colors, parts, solids },    // optional baked furniture, see adapters/three/bakeFittings.js
-       "roofs": [ { kind, x0..z1, y, pitch } ],  // optional smooth prism roofs (also in world.roofs)
+       "roofs": [ { kind, x0..z1, y, pitch } ],  // optional smooth prism roofs (also in world.roofs, and as
+                                                 // world cells of shape "roof" for readers without smooth roofs)
        "decorDefs": { type: def }               // optional embedded defs for decor used (props incl.)
      }
    The game centres the footprint, puts the lowest point at ground level and turns the front to face
    the street, so the structure can sit anywhere in the sandbox. */
 import { CELL, DECOR } from './catalog.js';
 import { K, EK, PK, keyOf } from './BuildWorld.js';
+import { roofShellCells } from './roof.js';
 
 export const BUILDING_FORMAT = 'iron-sparrow-building';
 export const BUILDING_VERSION = 1;
@@ -56,6 +58,8 @@ export function boundsOf(world, keys = null) {
 
 const inside = (b, p, pad = 0.01) => p && p.x >= b.x0 - pad && p.x <= b.x1 + pad && p.y >= b.y0 - pad && p.y <= b.y1 + pad && p.z >= b.z0 - pad && p.z <= b.z1 + pad;
 
+const roofsOver = (roofs, b) => (b ? roofs.filter((r) => r.x1 >= b.x0 - 1 && r.x0 <= b.x1 + 1 && r.z1 >= b.z0 - 1 && r.z0 <= b.z1 + 1) : []);
+
 /** A BuildWorld save (no terrain) holding only `keys` (or everything), with the decorations that hang
     on them and the gameplay markers inside their bounds. */
 export function extractStructure(world, keys = null) {
@@ -77,7 +81,7 @@ export function extractStructure(world, keys = null) {
   }
   full.decor = full.decor.filter((d) => decorIds.has(d.id));
   // roofs overlapping the extracted structure come along (pitch included)
-  if (full.roofs) { full.roofs = b ? full.roofs.filter((r) => r.x1 >= b.x0 - 1 && r.x0 <= b.x1 + 1 && r.z1 >= b.z0 - 1 && r.z0 <= b.z1 + 1) : []; if (!full.roofs.length) delete full.roofs; }
+  if (full.roofs) { full.roofs = roofsOver(full.roofs, b); if (!full.roofs.length) delete full.roofs; }
   full.markers = b ? (full.markers || []).filter((m) => inside(b, m, 1)) : [];
   // wiring: cable in kept blocks / walls, surface wire on kept hosts or on the ground near the building
   if (full.wired) full.wired = full.wired.filter((it) => keep.has(keyOf(it)));
@@ -141,6 +145,10 @@ export function findDoorway(save) {
 export function measureSave(world, keys = null, front = '-z') {
   const b = boundsOf(world, keys);
   if (!b) return null;
+  for (const roof of keys ? roofsOver(world.roofs, b) : world.roofs) for (const [x, y, z] of roofShellCells(roof)) {   // exported as blocks, see bakeRoofs
+    b.x0 = Math.min(b.x0, x * CELL); b.x1 = Math.max(b.x1, (x + 1) * CELL); b.y0 = Math.min(b.y0, y * CELL);
+    b.y1 = Math.max(b.y1, (y + 1) * CELL); b.z0 = Math.min(b.z0, z * CELL); b.z1 = Math.max(b.z1, (z + 1) * CELL);
+  }
   const sx = b.x1 - b.x0, sz = b.z1 - b.z0, h = b.y1 - b.y0;
   const across = front === '-x' || front === '+x' ? sz : sx, deep = front === '-x' || front === '+x' ? sx : sz;
   const tiles = (m) => Math.max(1, Math.ceil((m + 0.85) / GAME_TILE));
@@ -171,6 +179,19 @@ export function usedDecorDefs(save, defs = DECOR) {
   return out;
 }
 
+/** The games read blocks, walls and pieces but not smooth roofs, so an export also carries each roof as a
+    shell of thatch blocks in the roof's colour. Their shape is "roof": BuildWorld.load drops them again, and
+    a reader that learns to draw `roofs` must skip them. */
+function bakeRoofs(save) {
+  if (!save.roofs?.length) return;
+  let thatch = save.mats.indexOf('thatch'); if (thatch < 0) thatch = save.mats.push('thatch') - 1;
+  const taken = new Set(save.cells.map(([x, y, z]) => K(x, y, z)));
+  for (const roof of save.roofs) for (const [x, y, z] of roofShellCells(roof)) {
+    const k = K(x, y, z); if (taken.has(k)) continue;
+    taken.add(k); save.cells.push([x, y, z, thatch, roof.color || 0, 'roof']);
+  }
+}
+
 /** Build the building file. Throws when there is nothing to export or an option is out of range. */
 export function toBuildingFile(world, { name, districts = null, front = null, weight = 1, vines = null, keys = null, fittings = null } = {}) {
   const save = extractStructure(world, keys);
@@ -185,6 +206,7 @@ export function toBuildingFile(world, { name, districts = null, front = null, we
   if (!(wt > 0 && wt <= 100)) throw new Error('Weight must be above 0 and at most 100');
   const vn = vines == null ? null : Number(vines);
   if (vn != null && !(vn >= 0 && vn <= 2)) throw new Error('Vines must be from 0 to 2');
+  bakeRoofs(save);
   // electrical circuit table for game runtimes (core/PowerRuntime.js); optional, older readers ignore it
   const power = world.power ? world.power.circuits(save.decor.map((d) => d.id)) : null;
   // furniture baked to primitives by the renderer adapter: fittings(decorIds) → { colors, parts } | null
